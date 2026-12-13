@@ -1,5 +1,6 @@
 # frozen_string_literal: true
 
+require_relative 'debugbundle/security'
 require_relative 'debugbundle/redaction'
 require_relative 'debugbundle/telemetry_privacy'
 require_relative 'debugbundle/browser_event_privacy'
@@ -23,6 +24,10 @@ require_relative 'debugbundle/rails' if defined?(Rails::Railtie)
 
 module DebugBundle
   class << self
+    def security(key = nil, version = nil, tenant = nil)
+      Security.new(key, version, tenant)
+    end
+
     def init(**options)
       replacement = Client.new(**options)
       @client.dispose if @client.is_a?(Client)

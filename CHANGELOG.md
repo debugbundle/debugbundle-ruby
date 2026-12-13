@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-13
+
+- Add server-side security decisions with an identity-free mode. Redact security source secrets and reference keys in telemetry.
+
 ## [2.2.1] - 2026-11-25
 
 - Add exact-key privacy to capture, Rails configuration, and relay handling.

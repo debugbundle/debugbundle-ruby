@@ -8,6 +8,10 @@ RSpec.describe DebugBundle::TelemetryPrivacy do
     expect(described_class.safe_event_identity?({ 'correlation' => { 'session_id' => 'session-123' } })).to be(true)
     unsafe = { 'correlation' => { 'trace_id' => 'dbundle_proj_SYNTHETIC_SECRET' } }
     expect(described_class.safe_event_identity?(unsafe)).to be(false)
+    source = { 'correlation' => { 'trace_id' => 'dbundle_sec_SYNTHETIC_SECRET' } }
+    expect(described_class.safe_event_identity?(source)).to be(false)
+    expect(described_class.protect({ 'referenceKey' => '2' * 64, 'text' => "referenceKey=#{'2' * 64}" }))
+      .to eq({ 'referenceKey' => '[REDACTED]', 'text' => 'referenceKey=[REDACTED]' })
     expect(described_class.safe_event_identity?({ 'sdk_version' => 'password=SYNTHETIC_SECRET' })).to be(false)
   end
 

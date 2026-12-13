@@ -13,10 +13,10 @@ module DebugBundle
     EMPTY_ARRAY = [].freeze
     EMPTY_HASH = {}.freeze
     FIELDS = %w[
-      password secret token api_key apikey access_token refresh_token private_key passwd
+      password secret token api_key apikey access_token refresh_token private_key reference_key passwd
       card_number credit_card cvv cvc pin expiry phone bearer session_id otp
       verification_code authorization cookie ssn client_secret x_api_key set_cookie
-      proxy_authorization accessToken refreshToken privateKey clientSecret
+      proxy_authorization accessToken refreshToken privateKey referenceKey clientSecret
     ].freeze
     ASSIGNMENT_VALUE_PATTERN = '(?:"[^"]*"|\'[^\']*\'|[^\s&,;]+)'
     DEFAULT_ASSIGNMENT_PATTERN = Regexp.new(
@@ -245,7 +245,7 @@ module DebugBundle
       result = result.gsub(pem, REDACTED)
       result = result.gsub(/\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n]*/i, '\\1: [REDACTED]')
       result = result.gsub(%r{\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{6,}}i, '\\1 [REDACTED]')
-      result = result.gsub(/\bdbundle_(?:proj|mem|probe|agent|invite|org_invite|org_transfer)_[A-Za-z0-9_-]+\b/,
+      result = result.gsub(/\bdbundle_(?:proj|mem|sec|probe|agent|invite|org_invite|org_transfer)_[A-Za-z0-9_-]+\b/,
                            REDACTED)
       result = result.gsub(work[:assignment_pattern], '\\1\\2[REDACTED]')
       if (exact_pattern = work[:exact_assignment_pattern])
