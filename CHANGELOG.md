@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [2.4.0] - 2026-12-25
+
+- Expand mandatory telemetry privacy redaction to cover database/broker connection strings, provider tokens, RSA PEM private keys, acronym-style compound sensitive keys, valid SSNs, and percent-encoded assignments, verified against the updated privacy conformance corpus.
+- Harden HTTP transport, Rack middleware error/request capture, and queue/probe bounds to protect host applications from capture or transport failures.
+
 ## [2.3.0] - 2026-12-13
 
 - Add server-side security decisions with an identity-free mode. Redact security source secrets and reference keys in telemetry.

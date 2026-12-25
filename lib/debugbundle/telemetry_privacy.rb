@@ -2,6 +2,7 @@
 
 require 'json'
 require 'uri'
+require 'debugbundle/telemetry_privacy_text'
 
 module DebugBundle
   # Mandatory bounded policy for application data; protocol-owned identifiers stay outside this projection.
@@ -18,11 +19,6 @@ module DebugBundle
       verification_code authorization cookie ssn client_secret x_api_key set_cookie
       proxy_authorization accessToken refreshToken privateKey referenceKey clientSecret
     ].freeze
-    ASSIGNMENT_VALUE_PATTERN = '(?:"[^"]*"|\'[^\']*\'|[^\s&,;]+)'
-    DEFAULT_ASSIGNMENT_PATTERN = Regexp.new(
-      "\\b(#{FIELDS.map { |field| Regexp.escape(field) }.join('|')})\\b([\"']?\\s*[:=]\\s*)#{ASSIGNMENT_VALUE_PATTERN}",
-      Regexp::IGNORECASE
-    )
 
     module_function
 
@@ -39,11 +35,9 @@ module DebugBundle
                fields: if additional_fields.empty?
                          CANONICAL_FIELDS
                        else
-                         CANONICAL_FIELDS + additional_fields.map { |field| canonical(field) }
+                         CANONICAL_FIELDS + additional_fields.map { |field| canonical(field) }.reject(&:empty?)
                        end,
-               exact_fields: exact_map,
-               assignment_pattern: assignment_pattern(additional_fields),
-               exact_assignment_pattern: exact_assignment_pattern(trimmed_exact) }
+               exact_fields: exact_map }
       result = visit(value, work, 0, true)
       raise ArgumentError, 'budget_exceeded' if JSON.generate(result).bytesize > MAX_BYTES
 
@@ -92,25 +86,13 @@ module DebugBundle
     # each projection still owns its counters, seen set and configured keys.
     CANONICAL_FIELDS = FIELDS.map { |field| canonical(field).freeze }.freeze
 
-    def assignment_pattern(additional_fields)
-      return DEFAULT_ASSIGNMENT_PATTERN if additional_fields.empty?
-
-      terms = (FIELDS + additional_fields.map(&:strip)).map { |field| Regexp.escape(field) }.join('|')
-      Regexp.new("\\b(#{terms})\\b([\"']?\\s*[:=]\\s*)#{ASSIGNMENT_VALUE_PATTERN}", Regexp::IGNORECASE)
-    end
-
-    def exact_assignment_pattern(exact_fields)
-      return nil if exact_fields.empty?
-
-      terms = exact_fields.sort_by { |field| -field.length }.map { |field| Regexp.escape(field) }.join('|')
-      Regexp.new(
-        "(?<![A-Za-z0-9_-])(#{terms})(?![A-Za-z0-9_-])([\"']?\\s*[:=]\\s*)#{ASSIGNMENT_VALUE_PATTERN}",
-        Regexp::IGNORECASE
-      )
-    end
-
     def sensitive_key?(key, fields)
-      segments = key.gsub(/([a-z0-9])([A-Z])/, '\\1_\\2').downcase.split(/[^a-z0-9]+/)
+      segments = key
+                 .gsub(/([A-Z]+)([A-Z][a-z])/, '\\1_\\2')
+                 .gsub(/([a-z0-9])([A-Z])/, '\\1_\\2')
+                 .downcase
+                 .split(/[^a-z0-9]+/)
+                 .reject(&:empty?)
       segments.each_index.any? do |start|
         combined = +''
         segments.drop(start).any? do |segment|
@@ -206,7 +188,7 @@ module DebugBundle
       end
       result = scrub_value_text(value, work)
       return REDACTED if result == value && value.start_with?('{', '[') &&
-                         /(?:password|token|secret|authorization|cookie)["']?\s*[:=]/i.match?(value)
+                         /(?:password|token|secret|authorization|cookie|api_key|apikey)["']?\s*[:=]/i.match?(value)
 
       result
     end
@@ -234,32 +216,31 @@ module DebugBundle
     end
 
     def scrub_text(value, work, scan_urls: true)
-      return REDACTED if /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i.match?(value) &&
-                         !/-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i.match?(value)
+      if value.include?('-----') &&
+         TelemetryPrivacyText::PEM_START.match?(value) && !TelemetryPrivacyText::PEM_COMPLETE.match?(value)
+        return REDACTED
+      end
 
       result = value
-      if /(?:password|token|secret|authorization|cookie)%3[ad]/i.match?(result)
+      if result.include?('%3') && /(?:password|token|secret|authorization|cookie)%3[ad]/i.match?(result)
         result = URI.decode_www_form_component(result)
       end
-      pem = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----[\s\S]*?-----END (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/i
-      result = result.gsub(pem, REDACTED)
-      result = result.gsub(/\b(Authorization|Proxy-Authorization|Cookie|Set-Cookie)\s*:\s*[^\r\n]*/i, '\\1: [REDACTED]')
-      result = result.gsub(%r{\b(Bearer|Basic)\s+[A-Za-z0-9._~+/-]{6,}}i, '\\1 [REDACTED]')
-      result = result.gsub(/\bdbundle_(?:proj|mem|sec|probe|agent|invite|org_invite|org_transfer)_[A-Za-z0-9_-]+\b/,
-                           REDACTED)
-      result = result.gsub(work[:assignment_pattern], '\\1\\2[REDACTED]')
-      if (exact_pattern = work[:exact_assignment_pattern])
-        result = result.gsub(exact_pattern, '\\1\\2[REDACTED]')
+      result = result.gsub(TelemetryPrivacyText::PEM_COMPLETE, REDACTED) if result.include?('-----')
+      result = result.gsub(TelemetryPrivacyText::HEADER_PATTERN, '\\1: [REDACTED]') if result.include?(':')
+      if scan_urls && result.include?('://')
+        result = result.gsub(TelemetryPrivacyText::URL_PATTERN) do |candidate|
+          raw = candidate.sub(/[).,;]+\z/, '')
+          scrub_url(raw, work) + candidate.delete_prefix(raw)
+        end
       end
-      result = result.gsub(/(?<![A-Za-z0-9_-])(?:[0-9][ -]?){12,18}[0-9](?![A-Za-z0-9_-])/) do |candidate|
-        valid_card?(candidate) ? REDACTED : candidate
+      if result.include?(' ') || result.include?("\t")
+        result = result.gsub(TelemetryPrivacyText::BEARER_PATTERN, '\\1 [REDACTED]')
       end
-      return result unless scan_urls
+      result = TelemetryPrivacyText.scrub_provider_tokens(result)
+      result = TelemetryPrivacyText.scrub_assignments(result, work)
+      return result unless result.count('0-9') >= 13
 
-      result.gsub(%r{\bhttps?://[^\s<>"']+}i) do |candidate|
-        raw = candidate.sub(/[).,;]+\z/, '')
-        scrub_url(raw, work) + candidate.delete_prefix(raw)
-      end
+      result.gsub(TelemetryPrivacyText::CARD_PATTERN) { |candidate| valid_card?(candidate) ? REDACTED : candidate }
     rescue URI::InvalidURIError, ArgumentError
       REDACTED
     end
@@ -272,15 +253,16 @@ module DebugBundle
         uri.user = 'REDACTED'
         uri.password = nil
       end
-      uri.path = '/' if uri.path.empty?
+      uri.path = '/' if uri.path.empty? && %w[http https].include?(uri.scheme&.downcase)
       if uri.query
-        uri.query = URI.encode_www_form(URI.decode_www_form(uri.query).filter_map do |key, value|
+        encoded = URI.encode_www_form(URI.decode_www_form(uri.query).filter_map do |key, value|
           next if key.bytesize > 128 || scrub_text(key, work, scan_urls: false) != key
 
           unsafe = sensitive_key?(key, work[:fields]) || exact_sensitive_key?(key, work[:exact_fields]) ||
                    scrub_text(value, work, scan_urls: false) != value
           [key, unsafe ? REDACTED : value]
         end)
+        uri.query = encoded.empty? ? nil : encoded
       end
       uri.fragment = nil
       uri.to_s

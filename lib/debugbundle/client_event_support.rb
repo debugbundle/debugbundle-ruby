@@ -15,7 +15,8 @@ module DebugBundle
 
       def merge_context(context)
         scoped = @operations.current&.fetch(:correlation) || {}
-        merged = @context.merge(scoped).merge(stringify_hash(context || {}))
+        snapshot = @mutex.synchronize { @context.dup }
+        merged = snapshot.merge(scoped).merge(stringify_hash(context || {}))
         @redactor.redact_value(merged)
       end
 
@@ -131,11 +132,10 @@ module DebugBundle
       end
 
       def probe_snapshot
-        items = @probe_buffers.values.flatten.map do |entry|
-          entry.merge('activation_id' => nil)
-        end
-        return {} if items.empty?
+        entries = @mutex.synchronize { @probe_buffers.values.flat_map(&:dup) }
+        return {} if entries.empty?
 
+        items = entries.map { |entry| entry.merge('activation_id' => nil) }
         { 'version' => 1, 'items' => items }
       end
 

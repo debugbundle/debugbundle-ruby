@@ -152,7 +152,10 @@ module DebugBundle
       end
 
       def normalize_key(key)
-        underscored = key.to_s.gsub(/([a-z\d])([A-Z])/, '\\1_\\2').downcase
+        underscored = key.to_s
+                         .gsub(/([A-Z]+)([A-Z][a-z])/, '\\1_\\2')
+                         .gsub(/([a-z\d])([A-Z])/, '\\1_\\2')
+                         .downcase
         segments = underscored.split(/[^a-z0-9]+/).reject(&:empty?)
         [segments, segments.join]
       end

@@ -233,6 +233,48 @@ module DebugBundle
           end
         end
       end
+
+      def extract_raw_response_status(response)
+        return 0 if response.nil?
+        return nil unless response.is_a?(Hash)
+
+        raw = response[:status_code] || response['status_code'] || response[:status] || response['status']
+        return 0 if raw.nil?
+        return raw if raw.is_a?(Integer)
+        return raw.to_i if raw.is_a?(String) && raw.match?(/\A\d+\z/)
+
+        nil
+      end
+
+      def policy_request_metadata(request)
+        return {} unless request.is_a?(Hash)
+
+        {
+          'path' => request['path'] || request[:path] || request['url'] || request[:url],
+          'method' => request['method'] || request[:method]
+        }
+      end
+
+      def request_capture_priority(status, response)
+        return status >= 400 ? 2 : 1 if status.is_a?(Integer)
+
+        response.nil? ? 1 : 3
+      end
+
+      def probe_label_cap_reached?(label)
+        @mutex.synchronize { !@probe_buffers.key?(label) && @probe_buffers.size >= config.max_probe_labels }
+      end
+
+      def store_probe_entry(safe_label, entry)
+        @mutex.synchronize do
+          return false if !@probe_buffers.key?(safe_label) && @probe_buffers.size >= config.max_probe_labels
+
+          bucket = (@probe_buffers[safe_label] ||= [])
+          bucket << entry
+          bucket.shift while bucket.length > config.max_probe_entries_per_label
+          true
+        end
+      end
     end
   end
 end

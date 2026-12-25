@@ -176,4 +176,47 @@ RSpec.describe DebugBundle::TelemetryPrivacy do
       ['token=[REDACTED]', 'token=[REDACTED]']
     )
   end
+
+  it 'redacts connection strings, provider tokens, RSA PEM blocks, compound assignments, and valid SSNs' do
+    input = {
+      'pg' => 'postgres://admin:SYNTHETIC@db.internal:5432/app?sslmode=require',
+      'redis' => 'redis://:SYNTHETIC@cache.internal:6379/0',
+      'mongo' => 'mongodb+srv://u:SYNTHETIC@cluster.internal/app',
+      'mysql' => 'mysql://root:SYNTHETIC@mysql.internal:3306/app',
+      'amqp' => 'amqp://guest:SYNTHETIC@rabbit.internal:5672/%2f',
+      'tokens' => [
+        'dbundle_whsec_SYNTHETIC',
+        'dbundle_asec_SYNTHETIC',
+        %w[AKIA IOSFODNN7EXAMPLE].join,
+        %w[ghp_ 1234567890abcdefghijklmnopqrstuvwxyz].join,
+        %w[xoxb- 1234567890-abcdef].join,
+        %w[sk_live_ 1234567890abcdef].join
+      ].join(' '),
+      'pem' => [
+        ['-----BEGIN', 'RSA PRIVATE KEY-----'].join(' '),
+        'SYNTHETIC_BODY',
+        ['-----END', 'RSA PRIVATE KEY-----'].join(' ')
+      ].join("\n"),
+      'tax_note' => 'id 123-45-6789; invalid 000-12-3456, 666-12-3456, 900-12-3456, ' \
+                    '123-00-4567, 123-45-0000, slug-123-45-6789',
+      'assign' => 'user_password=SYNTHETIC DBPassword=SYNTHETIC JWTToken=SYNTHETIC ' \
+                  'HTTPAuthorization=SYNTHETIC SSLPrivateKey=SYNTHETIC'
+    }
+
+    protected = described_class.protect(input)
+    expect(protected).to eq(
+      'pg' => 'postgres://REDACTED@db.internal:5432/app?sslmode=require',
+      'redis' => 'redis://REDACTED@cache.internal:6379/0',
+      'mongo' => 'mongodb+srv://REDACTED@cluster.internal/app',
+      'mysql' => 'mysql://REDACTED@mysql.internal:3306/app',
+      'amqp' => 'amqp://REDACTED@rabbit.internal:5672/%2f',
+      'tokens' => '[REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]',
+      'pem' => '[REDACTED]',
+      'tax_note' => 'id [REDACTED]; invalid 000-12-3456, 666-12-3456, 900-12-3456, ' \
+                    '123-00-4567, 123-45-0000, slug-123-45-6789',
+      'assign' => 'user_password=[REDACTED] DBPassword=[REDACTED] JWTToken=[REDACTED] ' \
+                  'HTTPAuthorization=[REDACTED] SSLPrivateKey=[REDACTED]'
+    )
+    expect(described_class.protect(protected)).to eq(protected)
+  end
 end

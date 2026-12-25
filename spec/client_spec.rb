@@ -453,4 +453,85 @@ RSpec.describe DebugBundle::Client do
     )
     expect(client.buffered_event_count).to eq(0)
   end
+
+  it 'preserves Ruby 3 keyword arguments and block arity across Thread.new, start, and fork' do
+    client = described_class.new(project_token: 'dbundle_proj_test', transport: transport)
+    allow(client).to receive(:at_exit)
+    client.capture_exceptions
+
+    expect(Thread.new(1, key: 2) { |a, key:| [a, key] }.value).to eq([1, 2])
+    expect(Thread.start(3, key: 4) { |a, key:| [a, key] }.value).to eq([3, 4])
+    expect(Thread.fork(5, key: 6) { |a, key:| [a, key] }.value).to eq([5, 6])
+    expect(Thread.new(1, { key: 2 }) { |a, hash| [a, hash] }.value).to eq([1, { key: 2 }])
+    expect(Thread.new(1, 2) { |a| a }.value).to eq(1)
+    expect(Thread.new([7, 8]) { |a, b| [a, b] }.value).to eq([7, 8])
+    expect(Thread.new(9, key: 10, &->(a, key:) { [a, key] }).value).to eq([9, 10])
+    expect do
+      Thread.new(1, 2, &->(a) { a }).value
+    end.to raise_error(ArgumentError)
+
+    thread_subclass = Class.new(Thread) do
+      def initialize(val, key:)
+        @result = [val, key]
+        super() { @result }
+      end
+    end
+    expect(thread_subclass.new('x', key: 'y').value).to eq(%w[x y])
+  ensure
+    client&.close
+  end
+
+  it 'guards shared @context and @probe_buffers under concurrent thread writes and reads' do
+    client = described_class.new(
+      project_token: 'dbundle_proj_test',
+      transport: transport,
+      max_probe_labels: 15,
+      max_probe_entries_per_label: 4
+    )
+    errors = Queue.new
+    workers = Array.new(8) do |worker_idx|
+      Thread.new do
+        25.times do |iter|
+          client.set_context("worker_#{worker_idx}", "value_#{iter}")
+          client.probe("label_#{(worker_idx + iter) % 20}", { worker: worker_idx, iter: iter })
+          client.capture_exception(RuntimeError.new("err-#{worker_idx}-#{iter}")) if (iter % 5).zero?
+        end
+      rescue StandardError => e
+        errors << e
+      end
+    end
+    workers.each(&:join)
+
+    expect(errors).to be_empty
+    probe_buffers = client.instance_variable_get(:@probe_buffers)
+    expect(probe_buffers.size).to be <= 15
+    expect(probe_buffers.values.map(&:length).max).to be <= 4
+    context_map = client.instance_variable_get(:@context)
+    expect(context_map.size).to eq(8)
+  ensure
+    client&.close
+  end
+
+  it 'checks capture policy before redacting or building payloads on routine 200 OK responses' do
+    client = described_class.new(project_token: 'dbundle_proj_test', transport: transport)
+    redactor = client.instance_variable_get(:@redactor)
+    allow(redactor).to receive(:redact_value).and_call_original
+    allow(client).to receive(:merge_context).and_call_original
+    allow(client).to receive(:request_payload).and_call_original
+    allow(client).to receive(:response_payload).and_call_original
+
+    client.capture_request(
+      { method: 'GET', path: '/health', query: { 'token' => 'secret' }, headers: { 'user-agent' => 'test' } },
+      { status_code: 200, headers: { 'content-type' => 'application/json' } },
+      context: { request_id: 'req-200', extra: 'unused' }
+    )
+
+    expect(client.buffered_event_count).to eq(0)
+    expect(redactor).not_to have_received(:redact_value)
+    expect(client).not_to have_received(:merge_context)
+    expect(client).not_to have_received(:request_payload)
+    expect(client).not_to have_received(:response_payload)
+  ensure
+    client&.close
+  end
 end

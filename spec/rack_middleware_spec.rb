@@ -253,4 +253,36 @@ RSpec.describe DebugBundle::Rack::Middleware do
       'action' => 'create'
     )
   end
+
+  it 'never swallows or replaces the host response when headers.to_h or capture_request raises' do
+    broken_headers = Object.new
+    broken_headers.define_singleton_method(:to_h) { raise 'headers conversion exploded' }
+    app = ->(_env) { [200, broken_headers, ['ok']] }
+
+    middleware = described_class.new(app, client: client)
+    status, headers, body = middleware.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/safe')
+    expect(status).to eq(200)
+    expect(headers).to equal(broken_headers)
+    expect(body).to eq(['ok'])
+
+    allow(client).to receive(:capture_request).and_raise(RuntimeError, 'sdk request bug')
+    allow(client).to receive(:capture_exception)
+    ok_app = ->(_env) { [201, { 'Content-Type' => 'text/plain' }, ['created']] }
+    status, headers, body = described_class.new(ok_app, client: client).call(
+      'REQUEST_METHOD' => 'POST', 'PATH_INFO' => '/orders'
+    )
+    expect([status, headers, body]).to eq([201, { 'Content-Type' => 'text/plain' }, ['created']])
+    expect(client).not_to have_received(:capture_exception)
+  end
+
+  it 'never swallows or replaces the host exception when capture_exception raises' do
+    custom_error_class = Class.new(StandardError)
+    app = ->(_env) { raise custom_error_class, 'original application boom' }
+    allow(client).to receive(:capture_exception).and_raise(RuntimeError, 'sdk exception bug')
+
+    middleware = described_class.new(app, client: client)
+    expect do
+      middleware.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/boom')
+    end.to raise_error(custom_error_class, 'original application boom')
+  end
 end

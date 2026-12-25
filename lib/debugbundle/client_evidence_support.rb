@@ -87,8 +87,8 @@ module DebugBundle
       end
 
       def capture_evidence_reference(raw_context)
-        source = @context.slice('failure_ref', 'evidence_scope')
-                         .merge(raw_context.slice('failure_ref', 'evidence_scope'))
+        base = @mutex.synchronize { @context.slice('failure_ref', 'evidence_scope') }
+        source = base.merge(raw_context.slice('failure_ref', 'evidence_scope'))
         reference = EvidenceWire.capture_reference(EvidenceValue.options(source), @operations.scope)
         return reference if reference
 

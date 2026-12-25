@@ -14,6 +14,7 @@ module DebugBundle
         # A fork inherits buffers, locks, and an unusable sender thread. Reset them
         # before touching any inherited synchronization object or captured event.
         initialize_buffer_ownership
+        @mutex = Mutex.new
         @probe_buffers = {}
         @context = {}
         @operations&.clear

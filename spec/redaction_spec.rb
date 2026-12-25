@@ -69,4 +69,22 @@ RSpec.describe DebugBundle::Redaction::Redactor do
       'ignored' => 'keep-non-string'
     )
   end
+
+  it 'redacts acronym camelCase keys while preserving safe fields' do
+    redacted = described_class.new.redact_value(
+      'DBPassword' => 'SYNTHETIC_SECRET',
+      'JWTToken' => 'SYNTHETIC_SECRET',
+      'HTTPAuthorization' => 'SYNTHETIC_SECRET',
+      'SSLPrivateKey' => 'SYNTHETIC_SECRET',
+      'status' => 500
+    )
+
+    expect(redacted).to eq(
+      'DBPassword' => '[REDACTED]',
+      'JWTToken' => '[REDACTED]',
+      'HTTPAuthorization' => '[REDACTED]',
+      'SSLPrivateKey' => '[REDACTED]',
+      'status' => 500
+    )
+  end
 end

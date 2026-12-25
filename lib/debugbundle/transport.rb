@@ -2,6 +2,7 @@
 
 require 'json'
 require 'net/http'
+require 'openssl'
 require 'securerandom'
 require 'uri'
 require 'time'
@@ -44,46 +45,118 @@ module DebugBundle
     end
 
     class HttpTransport
+      KEEP_ALIVE_TIMEOUT_SECONDS = 30
+      RECONNECT_ERRORS = [
+        EOFError,
+        IOError,
+        Errno::ECONNRESET,
+        Errno::EPIPE,
+        Net::HTTPBadResponse,
+        OpenSSL::SSL::SSLError
+      ].freeze
+
       def initialize(endpoint)
         @uri = URI.parse(endpoint)
+        @mutex = Mutex.new
+        @http = nil
+        @owner_pid = Process.pid
       end
 
       def call(request)
+        ensure_current_process!
         deadline = request.fetch(:deadline) { Process.clock_gettime(Process::CLOCK_MONOTONIC) + 5 }
-        remaining = deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
-        return Result.new(status_code: 500) unless remaining.positive?
+        return Result.new(status_code: 500) unless remaining_seconds(deadline).positive?
 
         body = JSON.generate(events: request.fetch(:events))
         return Result.new(status_code: 413) if body.bytesize > 262_144
 
-        http = Net::HTTP.new(@uri.host, @uri.port)
-        http.use_ssl = @uri.scheme == 'https'
-        http.open_timeout = remaining
-        http.read_timeout = remaining
-
-        response, raw = BoundedHttpResponse.read(deadline: deadline) do |consume|
-          http.post(
-            @uri.request_uri,
-            body,
-            {
-              'Authorization' => "Bearer #{request.fetch(:project_token)}",
-              'Content-Type' => 'application/json',
-              'Accept-Encoding' => 'identity',
-              'X-DebugBundle-Evidence' => '1'
-            }, &consume
-          )
-        end
-
-        Result.new(
-          status_code: response.code.to_i,
-          retry_after_seconds: parse_retry_after(response['Retry-After']),
-          body: parse_body(raw)
-        )
+        headers = {
+          'Authorization' => "Bearer #{request.fetch(:project_token)}",
+          'Content-Type' => 'application/json',
+          'Accept-Encoding' => 'identity',
+          'X-DebugBundle-Evidence' => '1'
+        }
+        @mutex.synchronize { send_with_keep_alive_locked(body, headers, deadline) }
       rescue StandardError
         Result.new(status_code: 500)
       end
 
+      def close
+        ensure_current_process!
+        @mutex.synchronize { close_connection_locked }
+      end
+
       private
+
+      def ensure_current_process!
+        return if @owner_pid == Process.pid
+
+        # Drop inherited sockets after fork without sending TLS close_notify on parent's descriptor.
+        @mutex = Mutex.new
+        @http = nil
+        @owner_pid = Process.pid
+      end
+
+      def send_with_keep_alive_locked(body, headers, deadline)
+        retried = false
+        loop do
+          remaining = remaining_seconds(deadline)
+          return Result.new(status_code: 500) unless remaining.positive?
+
+          http, reused = acquire_connection_locked(remaining)
+          begin
+            response, raw = BoundedHttpResponse.read(deadline: deadline) do |consume|
+              http.post(@uri.request_uri, body, headers, &consume)
+            end
+            close_connection_locked if http.is_a?(Net::HTTP) && response['Connection']&.downcase == 'close'
+            return Result.new(
+              status_code: response.code.to_i,
+              retry_after_seconds: parse_retry_after(response['Retry-After']),
+              body: parse_body(raw)
+            )
+          rescue *RECONNECT_ERRORS
+            close_connection_locked
+            raise if retried || !reused
+
+            retried = true
+          rescue StandardError
+            close_connection_locked
+            raise
+          end
+        end
+      end
+
+      def acquire_connection_locked(remaining)
+        if @http && (!@http.is_a?(Net::HTTP) || @http.started?)
+          @http.open_timeout = remaining
+          @http.read_timeout = remaining
+          return [@http, true]
+        end
+
+        close_connection_locked
+        http = Net::HTTP.new(@uri.host, @uri.port)
+        http.use_ssl = @uri.scheme == 'https'
+        http.open_timeout = remaining
+        http.read_timeout = remaining
+        if http.is_a?(Net::HTTP)
+          http.keep_alive_timeout = KEEP_ALIVE_TIMEOUT_SECONDS
+          http.start
+        end
+        @http = http
+        [http, false]
+      end
+
+      def close_connection_locked
+        http = @http
+        @http = nil
+        http.finish if http.is_a?(Net::HTTP) && http.started?
+      rescue StandardError
+        nil
+      end
+
+      def remaining_seconds(deadline)
+        deadline - Process.clock_gettime(Process::CLOCK_MONOTONIC)
+      end
 
       def parse_body(body)
         return nil if body.to_s.empty?

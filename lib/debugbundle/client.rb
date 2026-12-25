@@ -61,16 +61,19 @@ module DebugBundle
           return if @thread_exception_hook_installed
 
           interceptor = Module.new do
-            define_method(:new) do |*args, &block|
-              super(*args, &DebugBundle::Client.wrap_thread_block(block))
+            def new(*args, **kwargs, &block)
+              wrapped = DebugBundle::Client.wrap_thread_block(block)
+              kwargs.empty? ? super(*args, &wrapped) : super(*args, **kwargs, &wrapped)
             end
 
-            define_method(:start) do |*args, &block|
-              super(*args, &DebugBundle::Client.wrap_thread_block(block))
+            def start(*args, **kwargs, &block)
+              wrapped = DebugBundle::Client.wrap_thread_block(block)
+              kwargs.empty? ? super(*args, &wrapped) : super(*args, **kwargs, &wrapped)
             end
 
-            define_method(:fork) do |*args, &block|
-              super(*args, &DebugBundle::Client.wrap_thread_block(block))
+            def fork(*args, **kwargs, &block)
+              wrapped = DebugBundle::Client.wrap_thread_block(block)
+              kwargs.empty? ? super(*args, &wrapped) : super(*args, **kwargs, &wrapped)
             end
           end
 
@@ -82,8 +85,12 @@ module DebugBundle
       def wrap_thread_block(block)
         return nil unless block
 
-        proc do |*thread_args|
-          block.call(*thread_args)
+        proc do |*thread_args, **thread_kwargs|
+          if thread_kwargs.empty?
+            block.call(*thread_args)
+          else
+            block.call(*thread_args, **thread_kwargs)
+          end
         rescue StandardError => e
           dispatch_thread_exception(e)
           raise
@@ -105,6 +112,7 @@ module DebugBundle
       )
       @transport = transport || build_default_transport
       @config_fetcher = config_fetcher || build_default_config_fetcher(custom_transport: !transport.nil?)
+      @mutex = Mutex.new
       @context = {}
       initialize_buffer_ownership
       @probe_buffers = {}
@@ -176,16 +184,10 @@ module DebugBundle
     def capture_request(request, response, context: nil)
       return unless capture_enabled?
 
-      status = if response.is_a?(Hash)
-                 response[:status_code] || response['status_code'] || response[:status] || response['status']
-               end
-      priority = if status.is_a?(Integer)
-                   status >= 400 ? 2 : 1
-                 elsif response.nil?
-                   1
-                 else
-                   3
-                 end
+      raw_status = extract_raw_response_status(response)
+      return if !raw_status.nil? && !capture_request_event?(raw_status, policy_request_metadata(request))
+
+      priority = request_capture_priority(raw_status, response)
       return unless preflight_capacity?(priority, 'request')
 
       request_remote_config_poll_if_due
@@ -194,6 +196,7 @@ module DebugBundle
       sanitized_request = request_payload(request)
       sanitized_response = response_payload(response)
       response_status = (sanitized_response['status_code'] || 0).to_i
+      return unless capture_request_event?(response_status, sanitized_request)
 
       payload = {
         'method' => sanitized_request['method'],
@@ -207,7 +210,6 @@ module DebugBundle
         'response_headers' => sanitized_response['headers'],
         'response_body' => sanitized_response['body']
       }
-      return unless capture_request_event?(response_status, sanitized_request)
 
       enqueue_event(base_event('request_event', payload, merged_context.merge('request' => sanitized_request)))
     end
@@ -226,7 +228,7 @@ module DebugBundle
         additional_fields: config.redact_fields,
         exact_fields: config.redact_exact_fields
       )
-      @context[safe_key] = safe[safe_key] if safe.key?(safe_key)
+      @mutex.synchronize { @context[safe_key] = safe[safe_key] } if safe.key?(safe_key)
       value
     rescue StandardError
       value
@@ -249,7 +251,7 @@ module DebugBundle
         return
       end
 
-      return if !@probe_buffers.key?(label) && @probe_buffers.size >= config.max_probe_labels
+      return if probe_label_cap_reached?(label.to_s)
 
       resolved, raw_value = resolve_probe_value(data, block)
       return unless resolved
@@ -264,10 +266,7 @@ module DebugBundle
         'data' => normalize_probe_data(raw_value),
         'timestamp' => now.iso8601
       }
-
-      bucket = (@probe_buffers[safe_label] ||= [])
-      bucket << entry
-      bucket.shift while bucket.length > config.max_probe_entries_per_label
+      return unless store_probe_entry(safe_label, entry)
 
       emit_probe_events(safe_label, entry['data'], matching_directives)
     rescue StandardError
@@ -385,6 +384,7 @@ module DebugBundle
       @delivery_worker&.close
       @config_worker&.close
       @buffer_mutex.synchronize { discard_closed_buffer_locked }
+      @transport.close if @transport.respond_to?(:close)
     end
 
     def dispose

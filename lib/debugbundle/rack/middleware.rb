@@ -12,37 +12,57 @@ module DebugBundle
       end
 
       def call(env)
-        request_context = build_request_context(env)
+        request_context = safe_build_request_context(env)
         started_at = Process.clock_gettime(Process::CLOCK_MONOTONIC)
         FrameworkOperation.run(@client, kind: 'request', correlation: request_context.slice(:request_id, :trace_id)) do
           @client.with_request_trigger(request_context.fetch(:request)) do
             status, headers, body = @app.call(env)
-            duration_ms = elapsed_ms(started_at)
-
-            @client.capture_request(
-              request_context.fetch(:request),
-              { status_code: status, headers: headers.to_h },
-              context: request_context.merge(duration_ms: duration_ms, route_template: route_template(env))
-            )
-
+            safe_capture_request(env, request_context, started_at, status, headers)
             [status, headers, body]
           end
         rescue StandardError => e
-          duration_ms = elapsed_ms(started_at)
-          @client.capture_exception(
-            e,
-            context: request_context.merge(
-              response: { status_code: 500, headers: {} },
-              duration_ms: duration_ms,
-              route_template: route_template(env)
-            ),
-            handled: false
-          )
+          safe_capture_exception(env, request_context, started_at, e)
           raise
         end
       end
 
       private
+
+      def safe_build_request_context(env)
+        build_request_context(env)
+      rescue StandardError
+        { request: { method: nil, path: nil, query: {}, headers: {}, body: {} } }
+      end
+
+      def safe_capture_request(env, request_context, started_at, status, headers)
+        @client.capture_request(
+          request_context.fetch(:request),
+          { status_code: status, headers: safe_headers_hash(headers) },
+          context: request_context.merge(duration_ms: elapsed_ms(started_at), route_template: route_template(env))
+        )
+      rescue StandardError
+        nil
+      end
+
+      def safe_headers_hash(headers)
+        headers.to_h
+      rescue StandardError
+        {}
+      end
+
+      def safe_capture_exception(env, request_context, started_at, error)
+        @client.capture_exception(
+          error,
+          context: request_context.merge(
+            response: { status_code: 500, headers: {} },
+            duration_ms: elapsed_ms(started_at),
+            route_template: route_template(env)
+          ),
+          handled: false
+        )
+      rescue StandardError
+        nil
+      end
 
       def build_request_context(env)
         {
