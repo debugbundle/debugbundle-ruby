@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.4.1] - 2026-12-30
+
+- Rack middleware: skip `safe_capture_exception` for Rails 4xx client exceptions (including custom subclasses via ancestor lookup) mapped by `ActionDispatch::ExceptionWrapper.status_code_for_exception`, recording a strict-integer 4xx `request_event` instead.
+
 ## [2.4.0] - 2026-12-25
 
 - Expand mandatory telemetry privacy redaction to cover database/broker connection strings, provider tokens, RSA PEM private keys, acronym-style compound sensitive keys, valid SSNs, and percent-encoded assignments, verified against the updated privacy conformance corpus.

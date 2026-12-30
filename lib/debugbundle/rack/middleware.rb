@@ -21,7 +21,12 @@ module DebugBundle
             [status, headers, body]
           end
         rescue StandardError => e
-          safe_capture_exception(env, request_context, started_at, e)
+          client_status = client_error_status_code(e)
+          if client_status
+            safe_capture_request(env, request_context, started_at, client_status, {})
+          else
+            safe_capture_exception(env, request_context, started_at, e)
+          end
           raise
         end
       end
@@ -48,6 +53,21 @@ module DebugBundle
         headers.to_h
       rescue StandardError
         {}
+      end
+
+      def client_error_status_code(error)
+        return nil unless defined?(::ActionDispatch::ExceptionWrapper)
+
+        error.class.ancestors.each do |ancestor|
+          break if ancestor == StandardError || ancestor == Exception
+          next unless ancestor.is_a?(Class) && ancestor.name
+
+          status = ::ActionDispatch::ExceptionWrapper.status_code_for_exception(ancestor.name)
+          return status if status.is_a?(Integer) && status >= 400 && status < 500
+        end
+        nil
+      rescue StandardError
+        nil
       end
 
       def safe_capture_exception(env, request_context, started_at, error)

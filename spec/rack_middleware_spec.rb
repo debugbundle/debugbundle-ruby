@@ -285,4 +285,42 @@ RSpec.describe DebugBundle::Rack::Middleware do
       middleware.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/boom')
     end.to raise_error(custom_error_class, 'original application boom')
   end
+
+  it 'skips backend_exception capture for Rails 4xx client exceptions and subclasses while keeping 5xx capture' do
+    not_found_class = Class.new(StandardError)
+    not_found_subclass = Class.new(not_found_class)
+    server_err_class = Class.new(StandardError)
+    stub_const('FakeRecordNotFound', not_found_class)
+    stub_const('CustomRecordNotFound', not_found_subclass)
+    stub_const('FakeServerFailure', server_err_class)
+    wrapper_class = Class.new do
+      def self.status_code_for_exception(name)
+        name == 'FakeRecordNotFound' ? 404 : 500
+      end
+    end
+    stub_const('ActionDispatch::ExceptionWrapper', wrapper_class)
+
+    app = ->(_env) { raise CustomRecordNotFound, 'record not found' }
+    middleware = described_class.new(app, client: client)
+
+    expect do
+      middleware.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/orders/missing')
+    end.to raise_error(CustomRecordNotFound, 'record not found')
+
+    client.flush
+    events = transport_events.flat_map { |batch| batch.fetch(:events) }
+    expect(events.map { |e| e.fetch('event_type') }).to eq(['request_event'])
+    expect(events.first.fetch('payload').fetch('response_status')).to eq(404)
+
+    transport_events.clear
+    failing_app = ->(_env) { raise FakeServerFailure, 'db down' }
+    failing_mw = described_class.new(failing_app, client: client)
+    expect do
+      failing_mw.call('REQUEST_METHOD' => 'GET', 'PATH_INFO' => '/orders/fail')
+    end.to raise_error(FakeServerFailure, 'db down')
+
+    client.flush
+    server_events = transport_events.flat_map { |batch| batch.fetch(:events) }
+    expect(server_events.map { |e| e.fetch('event_type') }).to include('backend_exception')
+  end
 end
