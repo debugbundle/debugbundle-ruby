@@ -59,7 +59,7 @@ module DebugBundle
         return nil unless defined?(::ActionDispatch::ExceptionWrapper)
 
         error.class.ancestors.each do |ancestor|
-          break if ancestor == StandardError || ancestor == Exception
+          break if [StandardError, Exception].include?(ancestor)
           next unless ancestor.is_a?(Class) && ancestor.name
 
           status = ::ActionDispatch::ExceptionWrapper.status_code_for_exception(ancestor.name)

@@ -1,7 +1,7 @@
 PATH
   remote: .
   specs:
-    debugbundle (2.4.1)
+    debugbundle (2.4.2)
       base64 (~> 0.2)
       logger (~> 1.6)
 
@@ -153,7 +153,7 @@ GEM
       racc (~> 1.4)
     parallel (1.28.0)
     parser (3.3.11.1)
-      ast (~> 2.4.1)
+      ast (~> 2.4.2)
       racc
     pp (0.6.3)
       prettyprint

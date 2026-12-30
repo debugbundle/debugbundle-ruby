@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+## [2.4.2] - 2026-12-30
+
+- Satisfy RuboCop `Style/MultipleComparison` in `Rack::Middleware#client_error_status_code`.
+
 ## [2.4.1] - 2026-12-30
 
 - Rack middleware: skip `safe_capture_exception` for Rails 4xx client exceptions (including custom subclasses via ancestor lookup) mapped by `ActionDispatch::ExceptionWrapper.status_code_for_exception`, recording a strict-integer 4xx `request_event` instead.
